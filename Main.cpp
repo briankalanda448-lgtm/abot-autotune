@@ -142,10 +142,13 @@ struct Look : LookAndFeel_V4 {
     void drawRotarySlider(Graphics& g, int x, int y, int w, int h, float pos, float a0, float a1, Slider&) override {
         auto c = Rectangle<int>(x,y,w,h).toFloat().getCentre(); float r = jmin(w,h)*.5f - 6, a = a0 + pos*(a1-a0);
         Path arc; arc.addCentredArc(c.x,c.y,r+3,r+3,0,a0,a,true);
-        g.setColour(orange); g.strokePath(arc, PathStrokeType(4));
+        for (int i=3;i>0;--i) { g.setColour(orange.withAlpha(.12f)); g.strokePath(arc, PathStrokeType(4.f+i*4)); }
+        g.setColour(orange); g.strokePath(arc, PathStrokeType(3.5f));
+        g.setColour(Colours::black.withAlpha(.6f)); g.fillEllipse(c.x-r*.9f+3, c.y-r*.9f+5, r*1.8f, r*1.8f);
         g.setGradientFill(ColourGradient(Colour(0xff8a7a72), c.x-r, c.y-r, Colour(0xff241c1a), c.x+r, c.y+r, false));
         g.fillEllipse(c.x-r*.85f, c.y-r*.85f, r*1.7f, r*1.7f);
-        g.setColour(Colours::white); g.drawLine({c.getPointOnCircumference(r*.3f,a), c.getPointOnCircumference(r*.8f,a)}, 2.5f);
+        for (float q=r*.75f;q>3;q-=3) { g.setColour(Colours::white.withAlpha(.07f)); g.drawEllipse(c.x-q,c.y-q,q*2,q*2,1); }
+        g.setColour(Colour(0xffffd2c0)); g.drawLine({c.getPointOnCircumference(r*.3f,a), c.getPointOnCircumference(r*.8f,a)}, 2.5f);
     }
 };
 
@@ -158,6 +161,28 @@ struct Editor : AudioProcessorEditor, Timer {
     std::unique_ptr<APVTS::ButtonAttachment> b1, b2, b3;
     const Rectangle<int> at[8] = {{20,330,120,135},{150,330,120,135},{280,330,120,135},{690,325,110,110},
                                   {690,455,110,110},{420,480,250,40},{20,500,190,60},{220,500,190,60}};
+
+    Image bg; float tick = 0, glow = 0, peak = -48;
+    void makeBg() {
+        bg = Image(Image::ARGB, 900, 580, true); Graphics g(bg); Random r(7);
+        g.setGradientFill(ColourGradient(Colour(0xff6b4636),0,0,Colour(0xff1b1210),600,580,false)); g.fillAll();
+        for (int i=0;i<9000;++i) { // brushed metal and scratches
+            g.setColour((r.nextBool() ? Colours::white : Colours::black).withAlpha(r.nextFloat()*.12f));
+            g.fillRect(r.nextFloat()*900, r.nextFloat()*580, 4+r.nextFloat()*60, 1.f); }
+        for (int i=0;i<1400;++i) { // rust
+            g.setColour(Colour(r.nextBool() ? 0xffa8481c : 0xff2a0f08).withAlpha(.18f));
+            float z = 1+r.nextFloat()*5; g.fillEllipse(r.nextFloat()*900, r.nextFloat()*580, z, z*.6f); }
+        for (int y=318;y<562;y+=6) for (int x=14;x<400;x+=6) { // carbon weave
+            g.setColour(((x+y)/6)%2 ? Colours::black.withAlpha(.35f) : Colours::white.withAlpha(.05f)); g.fillRect(x,y,5,5); }
+        auto bevel = [&](Rectangle<float> a) {
+            g.setColour(Colours::black.withAlpha(.8f)); g.drawRoundedRectangle(a.expanded(4),14,6);
+            g.setGradientFill(ColourGradient(Colour(0xffd8a890),a.getX(),a.getY(),Colour(0xff3a221a),a.getRight(),a.getBottom(),false));
+            g.drawRoundedRectangle(a.expanded(7),16,2.5f); };
+        bevel({20,60,790,250}); bevel({832,60,46,492}); bevel({8,8,884,564});
+        for (auto pt : {Point<float>(22,22),{878,22},{22,558},{878,558},{410,558},{680,320}}) {
+            g.setGradientFill(ColourGradient(Colour(0xffe0c0b0),pt.x-5,pt.y-5,Colour(0xff201010),pt.x+5,pt.y+5,false));
+            g.fillEllipse(pt.x-6,pt.y-6,12,12); g.setColour(Colours::black); g.drawLine(pt.x-3,pt.y+3,pt.x+3,pt.y-3,1.5f); }
+    }
 
     Editor(Proc& pr) : AudioProcessorEditor(pr), a(pr) {
         setLookAndFeel(&look);
@@ -178,15 +203,24 @@ struct Editor : AudioProcessorEditor, Timer {
         hard.setBounds(420,385,80,30); med.setBounds(505,385,80,30); nat.setBounds(590,385,80,30);
         mode.setBounds(420,425,120,30); keep.setBounds(550,425,120,30); power.setBounds(780,18,90,28);
         hard.onClick = [this]{ preset(0,0); }; med.onClick = [this]{ preset(25,30); }; nat.onClick = [this]{ preset(70,70); };
-        setSize(900,580); startTimerHz(30);
+        makeBg(); setSize(900,580); startTimerHz(30);
     }
     ~Editor() override { setLookAndFeel(nullptr); }
     void preset(double s, double n) { k[0].setValue(s); k[1].setValue(n); }
-    void timerCallback() override { repaint(); }
+    void timerCallback() override {
+        tick += 1/30.f; float lv = a.level.load(), db = Decibels::gainToDecibels(lv, -48.f);
+        glow += (jmin(1.f, lv*3) - glow)*.3f; peak = jmax(db, peak - .6f);
+        float sp = float(k[0].getValue()), n = float(k[1].getValue());
+        auto near_ = [&](float x, float y) { return std::abs(sp-x) < 1 && std::abs(n-y) < 1; };
+        hard.setToggleState(near_(0,0), dontSendNotification); med.setToggleState(near_(25,30), dontSendNotification);
+        nat.setToggleState(near_(70,70), dontSendNotification); repaint(); }
 
     void paint(Graphics& g) override {
-        g.setGradientFill(ColourGradient(Colour(0xff4a3128),0,0,Colour(0xff150f0e),900,580,false)); g.fillAll();
-        g.setColour(orange); g.drawRoundedRectangle(getLocalBounds().toFloat().reduced(4), 18, 2);
+        g.drawImageAt(bg, 0, 0);
+        float pulse = .5f + .5f*std::sin(tick*2.5f), lit = jmin(1.f, .35f + .2f*pulse + glow);
+        for (auto rc : {Rectangle<float>(30,50,190,3),{520,50,230,3},{12,90,4,120},{884,90,4,120},{420,545,240,3}}) {
+            g.setColour(orange.withAlpha(lit*.25f)); g.fillRoundedRectangle(rc.expanded(5),6);
+            g.setColour(orange.withAlpha(lit)); g.fillRoundedRectangle(rc,2); }
         g.setFont(FontOptions(30, Font::bold)); g.drawText("A-BOT Autotune", 230,12,300,36, Justification::left);
         g.setColour(Colours::lightgrey); g.drawText("ROBOTONE", 30,12,200,36, Justification::left);
         Rectangle<float> s(20,60,790,250); g.setColour(Colour(0xff0e1a26)); g.fillRoundedRectangle(s,10);
@@ -203,12 +237,19 @@ struct Editor : AudioProcessorEditor, Timer {
                 if (down) path.lineTo(x,yOf(m)); else path.startNewSubPath(x,yOf(m));
                 down = true;
             }
-            g.setColour(line ? orange : steel); g.strokePath(path, PathStrokeType(line ? 3.f : 1.5f));
+            auto col = line ? orange : steel;
+            for (int w=3;w>0;--w) { g.setColour(col.withAlpha(.08f + glow*.08f)); g.strokePath(path, PathStrokeType(3.f+w*4)); }
+            g.setColour(col); g.strokePath(path, PathStrokeType(line ? 3.f : 1.5f));
         }
+        float bx = s.getX() + std::fmod(tick*160, s.getWidth()-60);
+        g.setGradientFill(ColourGradient(Colours::transparentBlack,bx,0,orange.withAlpha(.22f),bx+60,0,false));
+        g.fillRect(bx, s.getY(), 60.f, s.getHeight());
+        g.setColour(Colours::white.withAlpha(.04f)); for (float y=s.getY();y<s.getBottom();y+=4) g.drawHorizontalLine(int(y), s.getX(), s.getRight());
         float db = Decibels::gainToDecibels(a.level.load(), -48.f);
         for (int i=0;i<48;++i) { bool lit = i-48 < db;
             g.setColour((i>40 ? orange : i>24 ? Colours::limegreen : Colours::teal).withAlpha(lit ? 1.f : .15f));
             g.fillRect(840, 540-i*10, 30, 7); }
+        g.setColour(Colours::white); g.fillRect(840.f, 70 + jlimit(0.f,470.f,-peak*10), 30.f, 2.f);
         g.setColour(Colours::lightgrey); g.setFont(FontOptions(13, Font::bold));
         const char* names[] = {"RETUNE SPEED","NATURAL","VIBRATO","STRENGTH","TOLERANCE","FORMANT","IN dB","OUT dB"};
         for (int i=0;i<8;++i) g.drawText(names[i], at[i].getX(), at[i].getY()-14, at[i].getWidth(), 14, Justification::centred);
